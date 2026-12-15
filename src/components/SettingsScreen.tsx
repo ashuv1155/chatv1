@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { getDisplayName } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 import type { BrowserNotifPermission } from '../lib/notifications';
 import type {
   BlockEntry,
@@ -110,7 +111,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to update username.',
+        text: formatErrorMessage(err, 'Unable to update username.'),
       });
     } finally {
       setSavingUsername(false);
@@ -127,7 +128,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to generate a new username right now.',
+        text: formatErrorMessage(err, 'Unable to generate a new username right now.'),
       });
     } finally {
       setRotating(false);
@@ -138,6 +139,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setUnblockingId(blockedId);
     try {
       await onUnblock(blockedId);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatErrorMessage(err, 'Could not unblock user.'),
+      });
     } finally {
       setUnblockingId(null);
     }
@@ -156,6 +162,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setRemovingFavId(targetUserId);
     try {
       await onRemoveFavorite(targetUserId);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatErrorMessage(err, 'Could not remove favorite.'),
+      });
     } finally {
       setRemovingFavId(null);
     }
@@ -163,8 +174,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleQuickDm = async (targetUserId: string) => {
     setStartingDmId(targetUserId);
+    setFeedback(null);
     try {
       await onStartDm(targetUserId);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatErrorMessage(err, 'Could not open direct chat.'),
+      });
     } finally {
       setStartingDmId(null);
     }
@@ -179,9 +196,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       await onDeleteAccount();
     } catch (err) {
       setDeleteError(
-        err instanceof Error
-          ? err.message
-          : 'Could not delete account. Please try again after re-signing in.',
+        formatErrorMessage(err, 'Could not delete account. Please try again after re-signing in.'),
       );
       setDeletingAccount(false);
     }
@@ -241,7 +256,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           {feedback && (
             <div
               role="status"
-              className={`rounded-xl border px-4 py-3 text-sm ${
+              className={`rounded-xl border px-4 py-3 text-sm break-words [overflow-wrap:anywhere] ${
                 feedback.type === 'error'
                   ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
                   : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
@@ -529,7 +544,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <div>
               <p className="text-sm font-medium">Terms and Privacy Policy</p>
               <p className="text-xs text-slate-500 dark:text-neutral-400">
-                24-hour message auto-delete and anonymity commitments
+                Unseen messages stay until seen; 24-hour auto-delete after seen
               </p>
             </div>
             <button

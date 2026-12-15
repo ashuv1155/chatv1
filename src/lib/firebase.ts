@@ -131,6 +131,40 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatErrorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) {
+    return fallback;
+  }
+
+  const raw = error.message.trim();
+  if (!raw) return fallback;
+
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        const inner = parsed.error.trim();
+        const lower = inner.toLowerCase();
+        if (lower.includes('missing or insufficient permissions')) {
+          if (parsed.path?.startsWith('chats/dm_')) {
+            return 'Unable to open direct chat. Messaging may be blocked or restricted between your accounts.';
+          }
+          return 'You do not have permission to complete this action.';
+        }
+        return inner;
+      }
+    } catch {
+      // Fall through to plain message checks
+    }
+  }
+
+  if (raw.toLowerCase().includes('missing or insufficient permissions')) {
+    return fallback;
+  }
+
+  return raw;
+}
+
 export async function signInWithGoogle(): Promise<User> {
   const auth = getFirebaseAuth();
   if (!auth) {

@@ -45,7 +45,10 @@ import { ForwardModal } from './ForwardModal';
 import { RichMessageText } from './RichMessageText';
 import {
   MAX_ATTACHMENT_BYTES,
+  MAX_MESSAGES_PER_10S,
   approveJoinRequest,
+  cleanupExpiredSeenMessages,
+  compressOversizedImage,
   declineJoinRequest,
   deleteMessage,
   fetchAttachmentBlobUrl,
@@ -54,6 +57,8 @@ import {
   fetchOlderMessages,
   getDisplayName,
   hasViewedOnceMessage,
+  isMessageActiveAfterSeen,
+  markMessagesAsSeen,
   openViewOncePhoto,
   sendMessage,
   setTypingStatus,
@@ -64,6 +69,7 @@ import {
   subscribeToTyping,
   toggleMessageReaction,
 } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 import type {
   AttachmentKind,
   AttachmentMeta,
@@ -215,6 +221,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [replyingTo, setReplyingTo] = useState<ReplyMeta | null>(null);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [sendingProgress, setSendingProgress] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [startingDmId, setStartingDmId] = useState<string | null>(null);
@@ -249,6 +256,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const [rawTypingUsers, setRawTypingUsers] = useState<TypingParticipant[]>([]);
   const [typingClockMs, setTypingClockMs] = useState(() => Date.now());
+  const [retentionClockMs, setRetentionClockMs] = useState(() => Date.now());
 
   // Drag-and-drop file/photo options & message drag/swipe states
   const [fileDragActive, setFileDragActive] = useState(false);
@@ -260,6 +268,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesContentRef = useRef<HTMLDivElement | null>(null);
+  const bottomAnchorRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -267,6 +276,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const recentSendTimesRef = useRef<number[]>([]);
   const isAtBottomRef = useRef(true);
   const needsInitialBottomScrollRef = useRef(true);
+  const initialSettlingUntilRef = useRef<number>(0);
+  const userScrolledRef = useRef(false);
   const oldestPagedDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const photoUrlsRef = useRef<Record<string, string>>({});
   const lastTypingSentRef = useRef<number>(0);
@@ -280,6 +291,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     locked: 'x' | 'y' | null;
   } | null>(null);
   const lastMarkedIncomingIdRef = useRef<string | null>(null);
+  const seenMarkedIdsRef = useRef<Set<string>>(new Set());
 
   const stagedAttachmentsRef = useRef<StagedAttachment[]>([]);
 
@@ -323,12 +335,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, [chat.id]);
 
+  useLayoutEffect(() => {
+    needsInitialBottomScrollRef.current = true;
+    isAtBottomRef.current = true;
+    userScrolledRef.current = false;
+    initialSettlingUntilRef.current = Date.now() + 900;
+    setShowScrollToBottom(false);
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chat.id]);
+
   // Load member list, chat metadata, messages, typing, reactions, and read receipts
   useEffect(() => {
     let cancelled = false;
     needsInitialBottomScrollRef.current = true;
     isAtBottomRef.current = true;
+    userScrolledRef.current = false;
+    initialSettlingUntilRef.current = Date.now() + 900;
     oldestPagedDocRef.current = null;
+    seenMarkedIdsRef.current.clear();
+    setRetentionClockMs(Date.now());
     setShowScrollToBottom(false);
 
     setLiveMessages([]);
@@ -365,7 +393,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       })
       .catch((err) => {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : 'Could not load members.');
+          setLoadError(formatErrorMessage(err, 'Could not load members.'));
         }
       });
 
@@ -514,8 +542,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
       ...olderMessages.filter((m) => !liveIds.has(m.id)),
       ...liveMessages,
     ];
-    return merged.filter((m) => !blockedUserIds.has(m.senderId));
-  }, [olderMessages, liveMessages, blockedUserIds]);
+    return merged.filter(
+      (m) => !blockedUserIds.has(m.senderId) && isMessageActiveAfterSeen(m, retentionClockMs),
+    );
+  }, [olderMessages, liveMessages, blockedUserIds, retentionClockMs]);
+
+  // Periodic sweep for messages that pass 24h after being seen while chat stays open
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nowMs = Date.now();
+      setRetentionClockMs(nowMs);
+      const expiredSeen = [...olderMessages, ...liveMessages].filter(
+        (m) => Boolean(m.seenAt) && !isMessageActiveAfterSeen(m, nowMs),
+      );
+      if (expiredSeen.length > 0) {
+        void cleanupExpiredSeenMessages(chat.id, expiredSeen);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [chat.id, olderMessages, liveMessages]);
+
+  // Mark incoming unseen messages as seen (starting their 24h clock) only while chat is actively viewed
+  useEffect(() => {
+    const markVisibleIncomingAsSeen = () => {
+      if (document.hidden) return;
+      const toMark = visibleMessages.filter(
+        (m) =>
+          m.senderId !== currentUser.id &&
+          !m.seenAt &&
+          !m.pending &&
+          !seenMarkedIdsRef.current.has(m.id),
+      );
+      if (toMark.length === 0) return;
+      toMark.forEach((m) => seenMarkedIdsRef.current.add(m.id));
+      void markMessagesAsSeen(chat.id, currentUser.id, toMark);
+      onChatViewed?.(chat.id);
+    };
+
+    markVisibleIncomingAsSeen();
+    document.addEventListener('visibilitychange', markVisibleIncomingAsSeen);
+    window.addEventListener('focus', markVisibleIncomingAsSeen);
+    return () => {
+      document.removeEventListener('visibilitychange', markVisibleIncomingAsSeen);
+      window.removeEventListener('focus', markVisibleIncomingAsSeen);
+    };
+  }, [chat.id, currentUser.id, visibleMessages, onChatViewed]);
 
   const displayedMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -638,41 +709,73 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, [visibleMessages, chat.id, currentUser.id, photoUrls, photoLoading, photoErrors, viewedOnceMap]);
 
-  // Ensure chat opens directly at the latest messages (bottom) before browser paint
+  // Ensure chat always opens directly at the latest messages (bottom)
   useLayoutEffect(() => {
     if (loadingInitial) return;
     const el = scrollContainerRef.current;
     if (!el) return;
 
-    if (needsInitialBottomScrollRef.current) {
-      el.scrollTop = el.scrollHeight;
+    const pinToBottom = () => {
+      const anchorBottom = bottomAnchorRef.current
+        ? bottomAnchorRef.current.offsetTop + bottomAnchorRef.current.offsetHeight
+        : 0;
+      el.scrollTop = Math.max(el.scrollHeight, anchorBottom);
       isAtBottomRef.current = true;
       setShowScrollToBottom(false);
+    };
+
+    if (needsInitialBottomScrollRef.current) {
+      pinToBottom();
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        if (!userScrolledRef.current) pinToBottom();
+        raf2 = requestAnimationFrame(() => {
+          if (!userScrolledRef.current) pinToBottom();
+        });
+      });
+      const t1 = window.setTimeout(() => {
+        if (!userScrolledRef.current) pinToBottom();
+      }, 60);
+      const t2 = window.setTimeout(() => {
+        if (!userScrolledRef.current) pinToBottom();
+      }, 220);
+
       if (displayedMessages.length > 0) {
         needsInitialBottomScrollRef.current = false;
       }
-      return;
+
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+        window.clearTimeout(t1);
+        window.clearTimeout(t2);
+      };
     }
 
     if (isAtBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      setShowScrollToBottom(false);
+      pinToBottom();
     }
   }, [chat.id, loadingInitial, displayedMessages.length]);
 
-  // Keep pinned to bottom when async photos/attachments finish rendering
+  // Keep pinned to bottom when async photos, attachments, or viewport size change
   useEffect(() => {
     const contentEl = messagesContentRef.current;
     const scrollEl = scrollContainerRef.current;
     if (!contentEl || !scrollEl || typeof ResizeObserver === 'undefined') return;
 
     const observer = new ResizeObserver(() => {
-      if (needsInitialBottomScrollRef.current || isAtBottomRef.current) {
+      if (
+        needsInitialBottomScrollRef.current ||
+        isAtBottomRef.current ||
+        (!userScrolledRef.current && Date.now() < initialSettlingUntilRef.current)
+      ) {
         scrollEl.scrollTop = scrollEl.scrollHeight;
+        isAtBottomRef.current = true;
         setShowScrollToBottom(false);
       }
     });
     observer.observe(contentEl);
+    observer.observe(scrollEl);
     return () => observer.disconnect();
   }, [chat.id, loadingInitial, displayedMessages.length]);
 
@@ -733,7 +836,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }
       });
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load older messages.');
+      setLoadError(formatErrorMessage(err, 'Failed to load older messages.'));
     } finally {
       setLoadingOlder(false);
     }
@@ -741,12 +844,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
-    if (!el || loadingInitial || needsInitialBottomScrollRef.current) return;
+    if (!el || loadingInitial) return;
+    if (
+      needsInitialBottomScrollRef.current ||
+      (!userScrolledRef.current && Date.now() < initialSettlingUntilRef.current)
+    ) {
+      el.scrollTop = el.scrollHeight;
+      isAtBottomRef.current = true;
+      setShowScrollToBottom(false);
+      return;
+    }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distanceFromBottom < 64;
     isAtBottomRef.current = atBottom;
     setShowScrollToBottom(!atBottom && displayedMessages.length > 0);
-    if (el.scrollTop < 72 && hasMore && !loadingOlder) {
+    if (
+      userScrolledRef.current &&
+      el.scrollTop < 72 &&
+      el.scrollHeight > el.clientHeight + 80 &&
+      hasMore &&
+      !loadingOlder
+    ) {
       void handleLoadOlder();
     }
   };
@@ -773,7 +891,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     chat.type === 'group' && (chatMeta?.visibility ?? chat.visibility) === 'private';
 
   const stageSelectedFiles = useCallback(
-    (incoming: FileList | File[], mode: 'auto' | 'photo' | 'view_once' | 'file') => {
+    async (incoming: FileList | File[], mode: 'auto' | 'photo' | 'view_once' | 'file') => {
       setSendError(null);
       if (currentUser.banned || isDmBlocked) {
         setSendError('Attachments cannot be added in this conversation right now.');
@@ -792,14 +910,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const nextItems: StagedAttachment[] = [];
       let skippedEmpty = 0;
       let skippedTooLarge = 0;
+      let compressedCount = 0;
       let fellBackToFile = false;
       const overflowCount = Math.max(0, files.length - availableSlots);
 
-      for (const file of files.slice(0, availableSlots)) {
-        if (file.size <= 0) {
+      for (const rawFile of files.slice(0, availableSlots)) {
+        if (rawFile.size <= 0) {
           skippedEmpty += 1;
           continue;
         }
+
+        let file = rawFile;
+        if (file.size > MAX_ATTACHMENT_BYTES && file.type.startsWith('image/')) {
+          const compressed = await compressOversizedImage(file, MAX_ATTACHMENT_BYTES);
+          if (compressed !== file && compressed.size <= MAX_ATTACHMENT_BYTES) {
+            file = compressed;
+            compressedCount += 1;
+          }
+        }
+
         if (file.size > MAX_ATTACHMENT_BYTES) {
           skippedTooLarge += 1;
           continue;
@@ -828,17 +957,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
 
       if (skippedTooLarge > 0 && skippedEmpty > 0) {
-        setSendError('Some files were skipped (empty or over 5 MB limit).');
+        setSendError('Some files were skipped (empty or over 10 MB limit).');
       } else if (skippedTooLarge > 0) {
         setSendError(
           skippedTooLarge === 1
-            ? 'Attachment skipped: exceeds 5 MB limit.'
-            : `${skippedTooLarge} attachments skipped: each file must be 5 MB or less.`,
+            ? 'Attachment skipped: exceeds 10 MB limit.'
+            : `${skippedTooLarge} attachments skipped: each file must be 10 MB or less.`,
         );
       } else if (skippedEmpty > 0) {
         setSendError('Empty files cannot be attached.');
       } else if (overflowCount > 0) {
         onToast(`Added ${nextItems.length} files (max ${MAX_STAGED_ATTACHMENTS} queued at once).`);
+      } else if (compressedCount > 0) {
+        onToast(
+          compressedCount === 1
+            ? 'Photo resized automatically to fit the 10 MB limit.'
+            : `${compressedCount} photos resized automatically to fit the 10 MB limit.`,
+        );
       } else if (fellBackToFile && nextItems.length > 0) {
         onToast('Non-image files were attached as regular files.');
       }
@@ -869,7 +1004,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (files.length === 0) return;
-    stageSelectedFiles(files, asPhoto ? 'photo' : 'file');
+    void stageSelectedFiles(files, asPhoto ? 'photo' : 'file');
   };
 
   const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -878,7 +1013,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
       if (imageFiles.length > 0) {
         e.preventDefault();
-        stageSelectedFiles(imageFiles, 'photo');
+        void stageSelectedFiles(imageFiles, 'photo');
       }
     }
   };
@@ -939,7 +1074,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setFileDropHoverZone(null);
     const files = e.dataTransfer?.files;
     if (files && files.length > 0) {
-      stageSelectedFiles(files, mode);
+      void stageSelectedFiles(files, mode);
     }
   };
 
@@ -965,18 +1100,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const neededSends = Math.max(1, stagedAttachments.length);
     const now = Date.now();
     recentSendTimesRef.current = recentSendTimesRef.current.filter((t) => now - t < 10_000);
-    if (recentSendTimesRef.current.length + neededSends > 5) {
-      const remaining = Math.max(0, 5 - recentSendTimesRef.current.length);
+    if (recentSendTimesRef.current.length + neededSends > MAX_MESSAGES_PER_10S) {
+      const remaining = Math.max(0, MAX_MESSAGES_PER_10S - recentSendTimesRef.current.length);
       setSendError(
         stagedAttachments.length > 1
-          ? `Rate limit: max 5 messages per 10 seconds (${remaining} slots available right now).`
-          : 'Slow down: max 5 messages per 10 seconds.',
+          ? `Rate limit: max ${MAX_MESSAGES_PER_10S} messages per 10 seconds (${remaining} slots available right now).`
+          : `Slow down: max ${MAX_MESSAGES_PER_10S} messages per 10 seconds.`,
       );
       return;
     }
 
     clearTypingIndicator();
     setSending(true);
+    setSendingProgress(
+      stagedAttachments.length > 1
+        ? `Uploading 1 of ${stagedAttachments.length}...`
+        : stagedAttachments.length === 1
+          ? `Uploading ${stagedAttachments[0].file.name}...`
+          : null,
+    );
     setSendError(null);
     const outgoingText = trimmed;
     const outgoingAttachments = [...stagedAttachments];
@@ -1000,6 +1142,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       } else {
         for (let i = 0; i < outgoingAttachments.length; i++) {
           const item = outgoingAttachments[i];
+          setSendingProgress(
+            outgoingAttachments.length > 1
+              ? `Uploading ${i + 1} of ${outgoingAttachments.length} (${item.file.name})...`
+              : `Uploading ${item.file.name}...`,
+          );
           const attachmentKind: AttachmentKind = item.isImage
             ? item.viewOnce
               ? 'view_once_photo'
@@ -1033,14 +1180,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (unsent.length > 0) {
         setStagedAttachments((prev) => [...unsent, ...prev]);
       }
-      const msg = err instanceof Error ? err.message : 'Failed to send message.';
-      if (msg.toLowerCase().includes('rate limit') || msg.toLowerCase().includes('permission')) {
-        setSendError('Message rejected (max 5 messages per 10 seconds or restricted).');
+      const msg = formatErrorMessage(err, 'Failed to send message.');
+      if (msg.toLowerCase().includes('slow down') || msg.toLowerCase().includes('rate limit')) {
+        setSendError(
+          `Slow down: max ${MAX_MESSAGES_PER_10S} messages per 10 seconds. Wait a moment and retry.`,
+        );
       } else {
         setSendError(msg);
       }
     } finally {
       setSending(false);
+      setSendingProgress(null);
     }
   };
 
@@ -1087,7 +1237,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       await toggleMessageReaction(chat.id, msg.id, currentUser, emoji, currentEmoji);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not save reaction.');
+      onToast(formatErrorMessage(err, 'Could not save reaction.'));
     }
   };
 
@@ -1120,7 +1270,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       await deleteMessage(chat.id, msg.id);
       onToast('Message deleted.');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not delete message.');
+      onToast(formatErrorMessage(err, 'Could not delete message.'));
     } finally {
       setDeletingMessageId(null);
     }
@@ -1141,7 +1291,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setLightbox({ url, fileName: att.fileName, viewOnce: true });
     } catch (err) {
       setViewedOnceMap((prev) => ({ ...prev, [msg.id]: true }));
-      onToast(err instanceof Error ? err.message : 'Photo already opened.');
+      onToast(formatErrorMessage(err, 'Photo already opened.'));
     } finally {
       setPhotoLoading((prev) => ({ ...prev, [att.id]: false }));
     }
@@ -1162,7 +1312,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Download failed.');
+      onToast(formatErrorMessage(err, 'Download failed.'));
     } finally {
       setDownloadingId(null);
     }
@@ -1184,7 +1334,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setMembers(updatedMembers);
       onToast(`${req.username} approved and added to the group.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not approve request.');
+      onToast(formatErrorMessage(err, 'Could not approve request.'));
     } finally {
       setProcessingReqId(null);
     }
@@ -1197,7 +1347,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setJoinRequests((prev) => prev.filter((r) => r.userId !== req.userId));
       onToast(`Declined request from ${req.username}.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not decline request.');
+      onToast(formatErrorMessage(err, 'Could not decline request.'));
     } finally {
       setProcessingReqId(null);
     }
@@ -1245,7 +1395,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const label = getDisplayName(member.id, member.username, nicknames);
       onToast(`Removed ${label} from the group.`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Could not remove member.');
+      onToast(formatErrorMessage(err, 'Could not remove member.'));
     } finally {
       setRemovingMemberId(null);
     }
@@ -1256,6 +1406,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       await onStartDm(targetUserId);
       setMembersOpen(false);
+    } catch (err) {
+      onToast(formatErrorMessage(err, 'Could not open direct chat.'));
     } finally {
       setStartingDmId(null);
     }
@@ -1277,7 +1429,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onToast(`Nickname updated for @${nicknameTarget.username}.`);
       setNicknameTarget(null);
     } catch (err) {
-      setNicknameError(err instanceof Error ? err.message : 'Could not save nickname.');
+      setNicknameError(formatErrorMessage(err, 'Could not save nickname.'));
     } finally {
       setSavingNickname(false);
     }
@@ -1292,7 +1444,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onToast(`Nickname cleared for @${nicknameTarget.username}.`);
       setNicknameTarget(null);
     } catch (err) {
-      setNicknameError(err instanceof Error ? err.message : 'Could not remove nickname.');
+      setNicknameError(formatErrorMessage(err, 'Could not remove nickname.'));
     } finally {
       setSavingNickname(false);
     }
@@ -1318,11 +1470,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         : `${activeTypists.length} people typing...`
       : chat.type === 'dm'
         ? dmHasNickname && dmPartner
-          ? `@${dmPartner.username} · 24h auto-delete`
-          : 'Direct chat · 24h auto-delete'
+          ? `@${dmPartner.username} · 24h after seen`
+          : 'Direct chat · 24h after seen'
         : `${members.length} ${members.length === 1 ? 'member' : 'members'} · ${
             isPrivateGroup ? 'Private' : 'Public'
-          } · 24h`;
+          } · 24h after seen`;
 
   const lastOwnMessageId = useMemo(() => {
     for (let i = displayedMessages.length - 1; i >= 0; i--) {
@@ -1733,13 +1885,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {/* Scrollable Message Thread */}
-        <div className="flex-1 min-h-0 relative flex flex-col">
+        <div className="flex-1 min-h-0 min-w-0 relative flex flex-col">
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
+            onWheel={() => {
+              userScrolledRef.current = true;
+            }}
+            onTouchMove={() => {
+              userScrolledRef.current = true;
+            }}
+            onPointerDown={() => {
+              userScrolledRef.current = true;
+            }}
             className="flex-1 overflow-y-auto overflow-x-hidden chat-scroll px-3 sm:px-6 py-4"
           >
-            <div ref={messagesContentRef} className="space-y-3 min-h-full flex flex-col">
+            <div ref={messagesContentRef} className="w-full min-w-0 max-w-full space-y-3 min-h-full flex flex-col">
               {hasMore && (
                 <div className="flex justify-center pb-2">
                   <button
@@ -1776,12 +1937,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </p>
                   <p className="text-xs text-slate-500 dark:text-neutral-400 max-w-xs leading-relaxed">
                     {searchOpen && searchQuery.trim()
-                      ? `Nothing matched "${searchQuery.trim()}" in the last 24 hours.`
-                      : `Say hello as ${currentUser.username}, or drag & drop photos/files here. Messages auto-delete after 24 hours.`}
+                      ? `Nothing matched "${searchQuery.trim()}" in active messages.`
+                      : `Say hello as ${currentUser.username}, or drag & drop photos/files here. Unseen messages stay until seen, then auto-delete after 24 hours.`}
                   </p>
                 </div>
               ) : (
-                <div className="mt-auto space-y-3">
+                <div className="mt-auto space-y-3 w-full min-w-0 max-w-full">
                   {displayedMessages.map((msg, idx) => {
               const isOwn = msg.senderId === currentUser.id;
               const senderProfile = memberById.get(msg.senderId);
@@ -1796,7 +1957,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const att = msg.attachment ?? null;
               const msgReactions = reactionsByMessage.get(msg.id);
               const msgCreatedMs = new Date(msg.createdAt).getTime();
-              const isReadByPeer = isOwn && !msg.pending && maxPeerReadMs >= msgCreatedMs;
+              const isReadByPeer =
+                isOwn && !msg.pending && (Boolean(msg.seenAt) || maxPeerReadMs >= msgCreatedMs);
               const isDeliveredToPeer =
                 isOwn && !msg.pending && !isReadByPeer && maxPeerDeliveredMs >= msgCreatedMs;
               const isLastOwnMsg = isOwn && msg.id === lastOwnMessageId;
@@ -1827,7 +1989,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                   <div
                     id={`msg-${msg.id}`}
-                    className={`group message-enter flex items-end gap-2 min-w-0 ${
+                    className={`group message-enter flex items-end gap-2 w-full min-w-0 max-w-full ${
                       isOwn ? 'justify-end' : 'justify-start'
                     }`}
                   >
@@ -1848,7 +2010,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     )}
 
                     <div
-                      className={`min-w-0 max-w-[84%] sm:max-w-[70%] flex flex-col ${
+                      className={`min-w-0 max-w-[88%] sm:max-w-[74%] flex flex-col ${
                         isOwn ? 'items-end' : 'items-start'
                       }`}
                     >
@@ -1888,6 +2050,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               : undefined
                           }
                           onTouchStart={(e) => {
+                            if ((e.target as HTMLElement).closest('a, button')) return;
                             const touch = e.touches[0];
                             if (!touch) return;
                             touchSwipeRef.current = {
@@ -1951,18 +2114,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             setActionMessage(msg);
                             setShowMoreEmojis(false);
                           }}
-                          role="button"
-                          tabIndex={0}
-                          onKeyDown={(e) => {
-                            if ((e.target as HTMLElement).closest('a, button')) return;
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setActionMessage(msg);
-                              setShowMoreEmojis(false);
-                            }
-                          }}
                           title="Click for reactions, reply, copy, forward, or delete"
-                          className={`min-w-0 max-w-full overflow-hidden cursor-pointer select-text px-4 py-2.5 transition-opacity ${
+                          className={`flex-initial min-w-0 max-w-full overflow-hidden cursor-pointer select-text px-4 py-2.5 transition-opacity [overflow-wrap:anywhere] ${
                             isOwn
                               ? 'bg-[#2B84F6] text-white rounded-2xl rounded-tr-sm'
                               : 'bg-[#F3F4F6] dark:bg-[#242426] text-slate-900 dark:text-neutral-100 rounded-2xl rounded-tl-sm'
@@ -1986,14 +2139,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 e.stopPropagation();
                                 scrollToMessageById(msg.replyTo!.messageId);
                               }}
-                              className={`w-full min-w-0 text-left rounded-xl px-2.5 py-1.5 mb-2 text-xs transition-colors ${
+                              className={`w-full min-w-0 max-w-full overflow-hidden text-left rounded-xl px-2.5 py-1.5 mb-2 text-xs transition-colors ${
                                 isOwn
                                   ? 'bg-white/15 hover:bg-white/20 text-white'
                                   : 'bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.08] text-slate-700 dark:text-neutral-200'
                               }`}
                             >
                               <p className="font-semibold truncate">{replyAuthorName}</p>
-                              <p className="opacity-85 line-clamp-1 break-words [overflow-wrap:anywhere]">
+                              <p className="opacity-85 line-clamp-1 break-all [overflow-wrap:anywhere]">
                                 {msg.replyTo.snippet}
                               </p>
                             </button>
@@ -2003,7 +2156,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                           {att && att.kind === 'photo' && (
                             <div
-                              className={msg.body ? 'pt-2' : ''}
+                              className={`max-w-full ${msg.body ? 'pt-2' : ''}`}
                               onClick={(e) => e.stopPropagation()}
                             >
                               {photoUrls[att.id] ? (
@@ -2016,7 +2169,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                       viewOnce: false,
                                     })
                                   }
-                                  className="block max-w-xs sm:max-w-sm rounded-xl overflow-hidden border border-black/10 dark:border-white/[0.1] hover:opacity-95 transition-opacity"
+                                  className="block max-w-full sm:max-w-sm rounded-xl overflow-hidden border border-black/10 dark:border-white/[0.1] hover:opacity-95 transition-opacity"
                                 >
                                   <img
                                     src={photoUrls[att.id]}
@@ -2026,7 +2179,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                         scrollToBottom();
                                       }
                                     }}
-                                    className="max-h-72 w-auto object-cover"
+                                    className="max-h-72 max-w-full w-auto object-cover"
                                   />
                                 </button>
                               ) : photoErrors[att.id] ? (
@@ -2228,6 +2381,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </React.Fragment>
               );
             })}
+                  <div ref={bottomAnchorRef} className="h-px w-full shrink-0" aria-hidden="true" />
                 </div>
               )}
             </div>
@@ -2363,6 +2517,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {sendingProgress && (
+            <p className="text-xs text-[#2B84F6] font-medium px-1 tabular-nums">
+              {sendingProgress}
+            </p>
+          )}
+
           {sendError && (
             <p role="alert" className="text-xs text-red-600 dark:text-red-400 px-1">
               {sendError}
@@ -2407,7 +2567,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <div className="min-w-0">
                         <p className="text-xs font-semibold truncate">{item.file.name}</p>
                         <p className="text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
-                          {formatBytes(item.file.size)} · Max 5 MB
+                          {formatBytes(item.file.size)} · Max 10 MB
                         </p>
                       </div>
                     </div>
@@ -2485,7 +2645,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
                 disabled={sending}
-                title="Share photos or view-once photos (up to 5 files, max 5 MB each)"
+                title="Share photos or view-once photos (up to 5 files, max 10 MB each)"
                 aria-label="Share photos"
                 className="min-h-[44px] min-w-[44px] rounded-full border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-slate-600 dark:text-neutral-300 flex items-center justify-center transition-colors shrink-0"
               >
@@ -2496,7 +2656,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={sending}
-                title="Attach files (up to 5 files, max 5 MB each)"
+                title="Attach files (up to 5 files, max 10 MB each)"
                 aria-label="Attach files"
                 className="min-h-[44px] min-w-[44px] rounded-full border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-slate-600 dark:text-neutral-300 flex items-center justify-center transition-colors shrink-0"
               >
@@ -2562,7 +2722,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="text-center space-y-1">
                 <p className="text-base font-bold tracking-tight">Drop files or photos to attach</p>
                 <p className="text-xs text-slate-500 dark:text-neutral-400">
-                  Up to 5 files at once (max 5 MB each, auto-deletes after 24h). Drop anywhere or pick a mode:
+                  Up to 5 files at once (max 10 MB each, auto-deletes 24h after seen). Drop anywhere or pick a mode:
                 </p>
               </div>
 
@@ -2656,7 +2816,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <Paperclip className="w-6 h-6 text-emerald-500" />
                   <span className="text-xs font-semibold">File</span>
                   <span className="text-[11px] text-slate-500 dark:text-neutral-400">
-                    Any file up to 5 MB
+                    Any file up to 10 MB
                   </span>
                 </div>
               </div>

@@ -13,6 +13,7 @@ import {
   generateSuggestedUsername,
   validateUsernameInput,
 } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 
 interface UsernameOnboardingScreenProps {
   onComplete: (params: { username: string; bio: string; color: string }) => Promise<void>;
@@ -73,7 +74,7 @@ export const UsernameOnboardingScreen: React.FC<UsernameOnboardingScreenProps> =
         color: selectedColor,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create your profile.');
+      setError(formatErrorMessage(err, 'Unable to create your profile.'));
     } finally {
       setSubmitting(false);
     }

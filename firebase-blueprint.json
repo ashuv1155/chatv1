@@ -181,7 +181,7 @@
     },
     "RateLimitState": {
       "title": "RateLimitState",
-      "description": "Per-user 10-second rate limit state (max 5 messages per 10s).",
+      "description": "Per-user 10-second rate limit state (max 10 messages per 10s).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -252,7 +252,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Chat message (max 1000 chars, optional attachment up to 5 MB, optional reply quote, 24-hour retention; sender can delete own messages).",
+      "description": "Chat message (max 1000 chars, optional attachment up to 10 MB, optional reply quote, kept until seen then auto-deleted 24 hours after seenAt; sender can delete own messages).",
       "type": "object",
       "properties": {
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -263,6 +263,7 @@
         "replyTo": { "type": "object" },
         "forwarded": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
+        "seenAt": { "type": "string", "format": "date-time" },
         "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderId", "senderUsername", "senderColor", "body", "createdAt"]
@@ -303,7 +304,7 @@
     },
     "AttachmentChunk": {
       "title": "AttachmentChunk",
-      "description": "Chunked base64 payload for shared photos, view-once photos, and files (5 MB max total).",
+      "description": "Chunked base64 payload for shared photos, view-once photos, and files (10 MB max total).",
       "type": "object",
       "properties": {
         "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -414,7 +415,7 @@
     },
     "/chats/{chatId}/attachments/{attachmentId}/chunks/{chunkIndex}": {
       "schema": { "$ref": "#/entities/AttachmentChunk" },
-      "description": "Chunked media/file data (up to 5 MB total per message)."
+      "description": "Chunked media/file data (up to 10 MB total per message)."
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },

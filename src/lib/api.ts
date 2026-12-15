@@ -81,8 +81,10 @@ const COLORS = [
 export const PROFILE_ACCENT_COLORS = COLORS;
 
 export const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB
-const CHUNK_CHAR_SIZE = 600_000;
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_MESSAGES_PER_10S = 10;
+const CHUNK_CHAR_SIZE = 650_000;
+const MAX_ATTACHMENT_CHUNKS = 24;
 
 function randomIndex(max: number): number {
   const arr = new Uint32Array(1);
@@ -196,6 +198,7 @@ function mapMessageDoc(
     replyTo: parseReplyMeta(data.replyTo),
     forwarded: Boolean(data.forwarded),
     createdAt: toIso(data.createdAt),
+    seenAt: toNullableIso(data.seenAt),
     expiresAt: toNullableIso(data.expiresAt),
     pending: docSnap.metadata.hasPendingWrites,
   };
@@ -331,7 +334,7 @@ export async function resizeAvatarImage(file: File): Promise<string> {
     throw new Error('Please choose a valid image file (JPEG, PNG, or WebP).');
   }
   if (file.size > MAX_ATTACHMENT_BYTES) {
-    throw new Error('Image must be 5 MB or smaller.');
+    throw new Error('Image must be 10 MB or smaller.');
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -679,13 +682,12 @@ export async function fetchUnreadCountForChat(
 ): Promise<number> {
   const db = getFirestoreDb();
   try {
-    const sinceDate = lastReadAt
-      ? new Date(lastReadAt)
-      : new Date(Date.now() - TWENTY_FOUR_HOURS_MS);
-    const q = query(
-      collection(db, 'chats', chatId, 'messages'),
-      where('createdAt', '>', Timestamp.fromDate(sinceDate)),
-    );
+    const q = lastReadAt
+      ? query(
+          collection(db, 'chats', chatId, 'messages'),
+          where('createdAt', '>', Timestamp.fromDate(new Date(lastReadAt))),
+        )
+      : collection(db, 'chats', chatId, 'messages');
     const snap = await getCountFromServer(q);
     return snap.data().count;
   } catch {
@@ -1154,6 +1156,18 @@ export async function startDm(profile: Profile, targetUserId: string): Promise<s
     handleFirestoreError(error, OperationType.GET, `profiles/${profile.id}/myChats/${dmChatId}`);
   }
 
+  try {
+    const myBlockSnap = await getDoc(doc(db, 'profiles', profile.id, 'blocks', targetUserId));
+    if (myBlockSnap.exists()) {
+      throw new Error('Unblock this user before starting a direct chat.');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Unblock this user')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, `profiles/${profile.id}/blocks/${targetUserId}`);
+  }
+
   let targetSnap;
   try {
     targetSnap = await getDoc(doc(db, 'profiles', targetUserId));
@@ -1165,8 +1179,73 @@ export async function startDm(profile: Profile, targetUserId: string): Promise<s
     throw new Error('User not found.');
   }
   const targetData = targetSnap.data();
+  if (targetData.banned === true) {
+    throw new Error('Cannot start a direct chat because this account is currently restricted.');
+  }
   const targetUsername = String(targetData.username ?? 'Anonymous');
-  const targetColor = String(targetData.color ?? '#6366F1');
+  const rawTargetColor = String(targetData.color ?? '#6366F1');
+  const targetColor = /^#[0-9A-Fa-f]{6}$/.test(rawTargetColor) ? rawTargetColor : '#6366F1';
+  const myColor = /^#[0-9A-Fa-f]{6}$/.test(profile.color) ? profile.color : '#6366F1';
+
+  // Check if the DM conversation already exists (e.g. removed from chat list earlier)
+  let existingChatSnap = null;
+  try {
+    existingChatSnap = await getDoc(doc(db, 'chats', dmChatId));
+  } catch {
+    existingChatSnap = null;
+  }
+
+  if (existingChatSnap?.exists()) {
+    const existingChatData = existingChatSnap.data();
+    let myMemberExists = true;
+    try {
+      const myMemberSnap = await getDoc(doc(db, 'chats', dmChatId, 'members', profile.id));
+      myMemberExists = myMemberSnap.exists();
+    } catch {
+      myMemberExists = false;
+    }
+
+    const restoreBatch = writeBatch(db);
+    if (!myMemberExists) {
+      const currentCount =
+        typeof existingChatData.memberCount === 'number' ? existingChatData.memberCount : 1;
+      restoreBatch.set(doc(db, 'chats', dmChatId, 'members', profile.id), {
+        userId: profile.id,
+        username: profile.username,
+        color: myColor,
+        joinedAt: serverTimestamp(),
+      });
+      restoreBatch.update(doc(db, 'chats', dmChatId), {
+        memberCount: Math.min(2, currentCount + 1),
+      });
+    }
+
+    restoreBatch.set(doc(db, 'profiles', profile.id, 'myChats', dmChatId), {
+      chatId: dmChatId,
+      type: 'dm',
+      name: null,
+      description: null,
+      partnerId: targetUserId,
+      partnerUsername: targetUsername,
+      partnerColor: targetColor,
+      ...(existingChatData.lastMessageAt ? { lastMessageAt: existingChatData.lastMessageAt } : {}),
+      ...(existingChatData.lastMessagePreview
+        ? { lastMessagePreview: existingChatData.lastMessagePreview }
+        : {}),
+      ...(existingChatData.lastSenderId ? { lastSenderId: existingChatData.lastSenderId } : {}),
+      ...(existingChatData.lastSenderUsername
+        ? { lastSenderUsername: existingChatData.lastSenderUsername }
+        : {}),
+      joinedAt: serverTimestamp(),
+    });
+
+    try {
+      await restoreBatch.commit();
+      return dmChatId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `profiles/${profile.id}/myChats/${dmChatId}`);
+    }
+  }
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'chats', dmChatId), {
@@ -1181,7 +1260,7 @@ export async function startDm(profile: Profile, targetUserId: string): Promise<s
   batch.set(doc(db, 'chats', dmChatId, 'members', profile.id), {
     userId: profile.id,
     username: profile.username,
-    color: profile.color,
+    color: myColor,
     joinedAt: serverTimestamp(),
   });
   batch.set(doc(db, 'chats', dmChatId, 'members', targetUserId), {
@@ -1207,7 +1286,7 @@ export async function startDm(profile: Profile, targetUserId: string): Promise<s
     description: null,
     partnerId: profile.id,
     partnerUsername: profile.username,
-    partnerColor: profile.color,
+    partnerColor: myColor,
     joinedAt: serverTimestamp(),
   });
 
@@ -1247,13 +1326,55 @@ export async function fetchChatMembers(chatId: string): Promise<Profile[]> {
   }
 }
 
-function isMessageActive24h(msg: ChatMessage, nowMs: number): boolean {
-  if (msg.expiresAt) {
-    const expMs = new Date(msg.expiresAt).getTime();
-    if (!Number.isNaN(expMs)) return expMs > nowMs;
+export function isMessageActiveAfterSeen(msg: ChatMessage, nowMs: number): boolean {
+  if (msg.seenAt) {
+    if (msg.expiresAt) {
+      const expMs = new Date(msg.expiresAt).getTime();
+      if (!Number.isNaN(expMs)) return expMs > nowMs;
+    }
+    const seenMs = new Date(msg.seenAt).getTime();
+    if (!Number.isNaN(seenMs)) {
+      return seenMs + TWENTY_FOUR_HOURS_MS > nowMs;
+    }
   }
-  const createdMs = new Date(msg.createdAt).getTime();
-  return nowMs - createdMs <= TWENTY_FOUR_HOURS_MS;
+  // Unseen messages stay until seen regardless of age.
+  return true;
+}
+
+export async function cleanupExpiredSeenMessages(
+  chatId: string,
+  messages: ChatMessage[],
+): Promise<void> {
+  const nowMs = Date.now();
+  const expired = messages.filter((m) => Boolean(m.seenAt) && !isMessageActiveAfterSeen(m, nowMs));
+  if (expired.length === 0) return;
+
+  const db = getFirestoreDb();
+  await Promise.allSettled(
+    expired.slice(0, 25).map((m) => deleteDoc(doc(db, 'chats', chatId, 'messages', m.id))),
+  );
+}
+
+export async function markMessagesAsSeen(
+  chatId: string,
+  currentUserId: string,
+  messages: ChatMessage[],
+): Promise<void> {
+  const unseenIncoming = messages.filter(
+    (m) => m.senderId !== currentUserId && !m.seenAt && !m.pending,
+  );
+  if (unseenIncoming.length === 0) return;
+
+  const db = getFirestoreDb();
+  const expiresAt = Timestamp.fromMillis(Date.now() + TWENTY_FOUR_HOURS_MS);
+  await Promise.allSettled(
+    unseenIncoming.slice(0, 50).map((m) =>
+      updateDoc(doc(db, 'chats', chatId, 'messages', m.id), {
+        seenAt: serverTimestamp(),
+        expiresAt,
+      }),
+    ),
+  );
 }
 
 export function subscribeToLatestMessages(
@@ -1278,10 +1399,12 @@ export function subscribeToLatestMessages(
       const nowMs = Date.now();
       const docs = snapshot.docs;
       const oldestSnapshot = docs.length > 0 ? docs[docs.length - 1] : null;
-      const messages = [...docs]
-        .reverse()
-        .map((d) => mapMessageDoc(chatId, d))
-        .filter((m) => isMessageActive24h(m, nowMs));
+      const mapped = [...docs].reverse().map((d) => mapMessageDoc(chatId, d));
+      const expired = mapped.filter((m) => Boolean(m.seenAt) && !isMessageActiveAfterSeen(m, nowMs));
+      if (expired.length > 0) {
+        void cleanupExpiredSeenMessages(chatId, expired);
+      }
+      const messages = mapped.filter((m) => isMessageActiveAfterSeen(m, nowMs));
 
       onMessages(messages, oldestSnapshot, docs.length === 50);
     },
@@ -1313,10 +1436,12 @@ export async function fetchOlderMessages(
     const nowMs = Date.now();
     const docs = snap.docs;
     const nextOldest = docs.length > 0 ? docs[docs.length - 1] : null;
-    const messages = [...docs]
-      .reverse()
-      .map((d) => mapMessageDoc(chatId, d))
-      .filter((m) => isMessageActive24h(m, nowMs));
+    const mapped = [...docs].reverse().map((d) => mapMessageDoc(chatId, d));
+    const expired = mapped.filter((m) => Boolean(m.seenAt) && !isMessageActiveAfterSeen(m, nowMs));
+    if (expired.length > 0) {
+      void cleanupExpiredSeenMessages(chatId, expired);
+    }
+    const messages = mapped.filter((m) => isMessageActiveAfterSeen(m, nowMs));
 
     return {
       messages,
@@ -1330,7 +1455,7 @@ export async function fetchOlderMessages(
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
+  const chunkSize = 0x2000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
     parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
@@ -1352,6 +1477,58 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'file';
 }
 
+export async function compressOversizedImage(
+  file: File,
+  maxBytes = MAX_ATTACHMENT_BYTES,
+): Promise<File> {
+  if (file.size <= maxBytes) return file;
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.type === 'image/svg+xml') {
+    return file;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Could not decode image.'));
+      image.src = objectUrl;
+    });
+
+    const maxDimCandidates = [2560, 1920, 1440, 1080];
+    const qualityCandidates = [0.86, 0.72, 0.56];
+    const outType = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+    const ext = outType === 'image/webp' ? 'webp' : 'jpg';
+
+    for (const maxDim of maxDimCandidates) {
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight, 1));
+      const width = Math.max(1, Math.round(img.naturalWidth * scale));
+      const height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) break;
+      ctx.drawImage(img, 0, 0, width, height);
+
+      for (const quality of qualityCandidates) {
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, outType, quality),
+        );
+        if (blob && blob.size > 0 && blob.size <= maxBytes) {
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+          return new File([blob], `${baseName}.${ext}`, { type: outType });
+        }
+      }
+    }
+    return file;
+  } catch {
+    return file;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function sendMessage(
   chatId: string,
   profile: Profile,
@@ -1370,7 +1547,19 @@ export async function sendMessage(
       throw new Error('Selected file is empty.');
     }
     if (attachmentInput.file.size > MAX_ATTACHMENT_BYTES) {
-      throw new Error('File exceeds the 5 MB limit.');
+      throw new Error('File exceeds the 10 MB limit.');
+    }
+
+    // Verify membership before uploading attachment chunks to avoid orphaned chunks
+    try {
+      const memberSnap = await getDoc(doc(db, 'chats', chatId, 'members', profile.id));
+      if (!memberSnap.exists()) {
+        throw new Error('You are not currently a member of this chat.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('not currently a member')) {
+        throw err;
+      }
     }
   }
 
@@ -1384,16 +1573,18 @@ export async function sendMessage(
   const nowMs = Date.now();
   let nextWindowStart: unknown = serverTimestamp();
   let nextCount = 1;
+  let hadActiveRateDoc = false;
 
   if (rateSnap.exists()) {
+    hadActiveRateDoc = true;
     const data = rateSnap.data();
     const existingStart = data.windowStart as Timestamp | undefined;
     const existingCount = typeof data.count === 'number' ? data.count : 0;
     const startMs = existingStart ? existingStart.toMillis() : 0;
 
     if (startMs > 0 && nowMs - startMs < 10_000) {
-      if (existingCount >= 5) {
-        throw new Error('Slow down: max 5 messages per 10 seconds.');
+      if (existingCount >= MAX_MESSAGES_PER_10S) {
+        throw new Error(`Slow down: max ${MAX_MESSAGES_PER_10S} messages per 10 seconds.`);
       }
       nextWindowStart = existingStart;
       nextCount = existingCount + 1;
@@ -1409,29 +1600,34 @@ export async function sendMessage(
     for (let i = 0; i < base64.length; i += CHUNK_CHAR_SIZE) {
       chunks.push(base64.slice(i, i + CHUNK_CHAR_SIZE));
     }
-    if (chunks.length > 16) {
-      throw new Error('File exceeds the 5 MB limit.');
+    if (chunks.length === 0 || chunks.length > MAX_ATTACHMENT_CHUNKS) {
+      throw new Error('File exceeds the 10 MB limit.');
     }
 
     const attachmentId = doc(collection(db, 'chats', chatId, 'messages')).id;
     const isViewOnce = kind === 'view_once_photo';
 
     try {
-      await Promise.all(
-        chunks.map((chunkData, idx) =>
-          setDoc(
-            doc(db, 'chats', chatId, 'attachments', attachmentId, 'chunks', String(idx)),
-            {
-              messageId: msgRef.id,
-              senderId: profile.id,
-              index: idx,
-              isViewOnce,
-              data: chunkData,
-              createdAt: serverTimestamp(),
-            },
-          ),
-        ),
-      );
+      // Upload chunks in small batches of 3 to prevent WebChannel congestion on large files
+      for (let i = 0; i < chunks.length; i += 3) {
+        const slice = chunks.slice(i, i + 3);
+        await Promise.all(
+          slice.map((chunkData, offset) => {
+            const idx = i + offset;
+            return setDoc(
+              doc(db, 'chats', chatId, 'attachments', attachmentId, 'chunks', String(idx)),
+              {
+                messageId: msgRef.id,
+                senderId: profile.id,
+                index: idx,
+                isViewOnce,
+                data: chunkData,
+                createdAt: serverTimestamp(),
+              },
+            );
+          }),
+        );
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `chats/${chatId}/attachments/${attachmentId}`);
     }
@@ -1467,35 +1663,72 @@ export async function sendMessage(
       }
     : null;
 
-  const batch = writeBatch(db);
-  batch.set(msgRef, {
-    senderId: profile.id,
-    senderUsername: profile.username,
-    senderColor: profile.color,
-    body,
-    ...(attachmentMeta ? { attachment: attachmentMeta } : {}),
-    ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
-    ...(options?.forwarded ? { forwarded: true } : {}),
-    createdAt: serverTimestamp(),
-    expiresAt: Timestamp.fromMillis(nowMs + TWENTY_FOUR_HOURS_MS),
-  });
-  batch.set(rateLimitRef, {
-    uid: profile.id,
-    windowStart: nextWindowStart,
-    count: nextCount,
-    lastMessageId: msgRef.id,
-  });
-  batch.update(doc(db, 'chats', chatId), {
-    lastMessageAt: serverTimestamp(),
-    lastMessagePreview: previewText,
-    lastSenderId: profile.id,
-    lastSenderUsername: profile.username,
-  });
+  const commitBatch = async (winStart: unknown, countVal: number) => {
+    const batch = writeBatch(db);
+    batch.set(msgRef, {
+      senderId: profile.id,
+      senderUsername: profile.username,
+      senderColor: profile.color,
+      body,
+      ...(attachmentMeta ? { attachment: attachmentMeta } : {}),
+      ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
+      ...(options?.forwarded ? { forwarded: true } : {}),
+      createdAt: serverTimestamp(),
+      seenAt: null,
+      expiresAt: null,
+    });
+    batch.set(rateLimitRef, {
+      uid: profile.id,
+      windowStart: winStart,
+      count: countVal,
+      lastMessageId: msgRef.id,
+    });
+    batch.update(doc(db, 'chats', chatId), {
+      lastMessageAt: serverTimestamp(),
+      lastMessagePreview: previewText,
+      lastSenderId: profile.id,
+      lastSenderUsername: profile.username,
+    });
+    await batch.commit();
+  };
 
   try {
-    await batch.commit();
+    await commitBatch(nextWindowStart, nextCount);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    const errCode = (error as { code?: string })?.code ?? '';
+    const isPermDenied = errCode.includes('permission-denied');
+    if (isPermDenied && hadActiveRateDoc) {
+      // Handle client/server clock skew across the 10-second rate-limit boundary cleanly
+      try {
+        const freshRateSnap = await getDoc(rateLimitRef);
+        if (freshRateSnap.exists()) {
+          const freshData = freshRateSnap.data();
+          const freshStart = freshData.windowStart as Timestamp | undefined;
+          const freshCount = typeof freshData.count === 'number' ? freshData.count : 0;
+
+          if (nextCount > 1) {
+            // We assumed active window; retry with fresh window reset
+            await commitBatch(serverTimestamp(), 1);
+          } else if (freshStart && freshCount < MAX_MESSAGES_PER_10S) {
+            // We assumed window expired, but server is still inside window; retry increment
+            await commitBatch(freshStart, freshCount + 1);
+          } else if (freshCount >= MAX_MESSAGES_PER_10S) {
+            throw new Error(`Slow down: max ${MAX_MESSAGES_PER_10S} messages per 10 seconds.`);
+          } else {
+            throw error;
+          }
+        } else {
+          await commitBatch(serverTimestamp(), 1);
+        }
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('Slow down:')) {
+          throw retryError;
+        }
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
   }
 
   // Best-effort notification preview updates on sender + DM recipient myChats links

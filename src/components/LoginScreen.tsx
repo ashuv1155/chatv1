@@ -61,7 +61,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 Anonymous real-time rooms & direct messaging
               </p>
               <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-balance leading-[1.12]">
-                Chat freely with a random handle. Leave no trail after 24 hours.
+                Chat freely with a random handle. Leave no trail 24 hours after it's seen.
               </h1>
               <p className="text-base text-slate-600 dark:text-neutral-400 leading-relaxed max-w-xl">
                 Connect one-to-one or inside public and private groups without revealing your name, email, or Google photo.
@@ -82,9 +82,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <div className="flex items-start gap-3">
                 <Clock className="w-5 h-5 text-[#2B84F6] shrink-0 mt-0.5" />
                 <div>
-                  <h2 className="text-sm font-semibold">24-hour auto-delete</h2>
+                  <h2 className="text-sm font-semibold">24-hour after-seen auto-delete</h2>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-neutral-400 mt-0.5 leading-relaxed">
-                    Every message and shared file expires automatically after 24 hours.
+                    Unseen messages stay until seen, then auto-delete 24 hours after being seen.
                   </p>
                 </div>
               </div>
@@ -94,7 +94,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <div>
                   <h2 className="text-sm font-semibold">Photos, view-once & files</h2>
                   <p className="text-xs sm:text-sm text-slate-600 dark:text-neutral-400 mt-0.5 leading-relaxed">
-                    Share photos, single-view disappearing photos, and files up to 5 MB.
+                    Share photos, single-view disappearing photos, and files up to 10 MB.
                   </p>
                 </div>
               </div>
@@ -185,7 +185,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <div className="pt-1 flex items-center justify-center gap-3 text-xs text-slate-500 dark:text-neutral-400">
                 <span className="inline-flex items-center gap-1">
                   <EyeOff className="w-3.5 h-3.5" />
-                  24h ephemeral
+                  24h after seen
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">

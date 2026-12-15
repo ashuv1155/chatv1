@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Globe, Lock, X } from 'lucide-react';
+import { formatErrorMessage } from '../lib/firebase';
 import type { GroupVisibility } from '../types';
 
 interface CreateGroupModalProps {
@@ -47,7 +48,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
       setVisibility('public');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create group.');
+      setError(formatErrorMessage(err, 'Failed to create group.'));
     } finally {
       setSubmitting(false);
     }
@@ -153,7 +154,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
           </div>
 
           {error && (
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400 break-words [overflow-wrap:anywhere]">
               {error}
             </p>
           )}

@@ -25,6 +25,7 @@ import {
   resizeAvatarImage,
   updateOwnProfile,
 } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 import type { Profile } from '../types';
 
 interface ProfilePageProps {
@@ -142,7 +143,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       })
       .catch((err) => {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : 'Unable to load profile.');
+          setLoadError(formatErrorMessage(err, 'Unable to load profile.'));
         }
       })
       .finally(() => {
@@ -173,7 +174,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not update profile image.',
+        text: formatErrorMessage(err, 'Could not update profile image.'),
       });
     } finally {
       setSavingProfile(false);
@@ -194,7 +195,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not remove profile image.',
+        text: formatErrorMessage(err, 'Could not remove profile image.'),
       });
     } finally {
       setSavingProfile(false);
@@ -216,7 +217,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to update username.',
+        text: formatErrorMessage(err, 'Unable to update username.'),
       });
     } finally {
       setSavingUsername(false);
@@ -243,7 +244,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not save nickname.',
+        text: formatErrorMessage(err, 'Could not save nickname.'),
       });
     } finally {
       setSavingNickname(false);
@@ -262,7 +263,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not remove nickname.',
+        text: formatErrorMessage(err, 'Could not remove nickname.'),
       });
     } finally {
       setSavingNickname(false);
@@ -285,7 +286,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not save bio.',
+        text: formatErrorMessage(err, 'Could not save bio.'),
       });
     } finally {
       setSavingProfile(false);
@@ -305,7 +306,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to rotate username.',
+        text: formatErrorMessage(err, 'Unable to rotate username.'),
       });
     } finally {
       setRotating(false);
@@ -321,7 +322,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not open direct chat.',
+        text: formatErrorMessage(err, 'Could not open direct chat.'),
       });
     } finally {
       setStartingDm(false);
@@ -334,6 +335,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     try {
       await onUnblock(viewedProfile.id);
       setFeedback({ type: 'success', text: `Unblocked ${viewedProfile.username}.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatErrorMessage(err, 'Could not unblock user.'),
+      });
     } finally {
       setUnblocking(false);
     }
@@ -358,7 +364,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not update favorite.',
+        text: formatErrorMessage(err, 'Could not update favorite.'),
       });
     } finally {
       setTogglingFavorite(false);
@@ -380,7 +386,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not update avatar color.',
+        text: formatErrorMessage(err, 'Could not update avatar color.'),
       });
     } finally {
       setSavingProfile(false);
@@ -434,7 +440,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <div className="h-16 rounded-xl bg-slate-100 dark:bg-white/[0.05] animate-pulse" />
           </div>
         ) : loadError || !viewedProfile ? (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-sm text-red-700 dark:text-red-300">
+          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-sm text-red-700 dark:text-red-300 break-words [overflow-wrap:anywhere]">
             {loadError ?? 'Profile could not be loaded.'}
           </div>
         ) : (
@@ -640,7 +646,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               {feedback && (
                 <div
                   role="status"
-                  className={`rounded-xl border px-4 py-3 text-sm ${
+                  className={`rounded-xl border px-4 py-3 text-sm break-words [overflow-wrap:anywhere] ${
                     feedback.type === 'error'
                       ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
                       : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'

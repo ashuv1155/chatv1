@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CornerUpRight, Hash, Lock, Search, Send, X } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { getDisplayName, sendMessage } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 import type { ChatMessage, ChatSummary, Profile } from '../types';
 
 interface ForwardModalProps {
@@ -66,7 +67,7 @@ export const ForwardModal: React.FC<ForwardModalProps> = ({
       onForwarded(target.id, label);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to forward message.');
+      setError(formatErrorMessage(err, 'Unable to forward message.'));
     } finally {
       setSendingToId(null);
     }
@@ -121,7 +122,7 @@ export const ForwardModal: React.FC<ForwardModalProps> = ({
           </div>
 
           {error && (
-            <p role="alert" className="text-xs text-red-600 dark:text-red-400 px-1">
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400 px-1 break-words [overflow-wrap:anywhere]">
               {error}
             </p>
           )}

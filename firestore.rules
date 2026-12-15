@@ -86,6 +86,12 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid));
     }
 
+    function isDmParticipant(chatData, userId) {
+      return chatData.type == 'dm' &&
+        chatData.dmKey is string &&
+        userId in chatData.dmKey.split('_');
+    }
+
     function isGroupAdmin(chatId) {
       return exists(/databases/$(database)/documents/chats/$(chatId)) &&
         get(/databases/$(database)/documents/chats/$(chatId)).data.createdBy == request.auth.uid;
@@ -270,7 +276,7 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'windowStart', 'count', 'lastMessageId']) &&
         data.uid is string && data.uid == userId &&
         data.windowStart is timestamp &&
-        data.count is int && data.count >= 1 && data.count <= 5 &&
+        data.count is int && data.count >= 1 && data.count <= 10 &&
         isValidId(data.lastMessageId);
     }
 
@@ -332,8 +338,8 @@ service cloud.firestore {
         att.kind in ['photo', 'view_once_photo', 'file'] &&
         att.fileName is string && att.fileName.size() >= 1 && att.fileName.size() <= 180 &&
         att.mimeType is string && att.mimeType.size() >= 1 && att.mimeType.size() <= 120 &&
-        att.sizeBytes is int && att.sizeBytes >= 1 && att.sizeBytes <= 5242880 &&
-        att.chunkCount is int && att.chunkCount >= 1 && att.chunkCount <= 16
+        att.sizeBytes is int && att.sizeBytes >= 1 && att.sizeBytes <= 10485760 &&
+        att.chunkCount is int && att.chunkCount >= 1 && att.chunkCount <= 24
       );
     }
 
@@ -369,8 +375,8 @@ service cloud.firestore {
 
     function isValidMessage(data) {
       return data.keys().hasAll(['senderId', 'senderUsername', 'senderColor', 'body', 'createdAt']) &&
-        data.keys().hasOnly(['senderId', 'senderUsername', 'senderColor', 'body', 'attachment', 'replyTo', 'forwarded', 'createdAt', 'expiresAt']) &&
-        data.senderId is string && data.senderId == request.auth.uid &&
+        data.keys().hasOnly(['senderId', 'senderUsername', 'senderColor', 'body', 'attachment', 'replyTo', 'forwarded', 'createdAt', 'seenAt', 'expiresAt']) &&
+        isValidId(data.senderId) &&
         isValidUsername(data.senderUsername) &&
         isValidHexColor(data.senderColor) &&
         data.body is string && data.body.size() <= 1000 &&
@@ -379,7 +385,8 @@ service cloud.firestore {
         (!('forwarded' in data) || data.forwarded is bool) &&
         (data.body.trim().size() >= 1 || ('attachment' in data && data.attachment != null)) &&
         data.createdAt is timestamp &&
-        (!('expiresAt' in data) || data.expiresAt is timestamp);
+        (!('seenAt' in data) || data.seenAt == null || data.seenAt is timestamp) &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp);
     }
 
     function isValidAttachmentChunk(data, chunkIndex) {
@@ -387,7 +394,7 @@ service cloud.firestore {
         data.keys().hasOnly(['messageId', 'senderId', 'index', 'isViewOnce', 'data', 'createdAt']) &&
         isValidId(data.messageId) &&
         data.senderId is string && data.senderId == request.auth.uid &&
-        data.index is int && data.index >= 0 && data.index < 16 && string(data.index) == chunkIndex &&
+        data.index is int && data.index >= 0 && data.index < 24 && string(data.index) == chunkIndex &&
         data.isViewOnce is bool &&
         data.data is string && data.data.size() >= 1 && data.data.size() <= 900000 &&
         data.createdAt is timestamp;
@@ -740,7 +747,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) && (
-        existing().type == 'group' || isChatMember(chatId) || isStaff()
+        resource == null ||
+        existing().type == 'group' ||
+        isChatMember(chatId) ||
+        isDmParticipant(existing(), request.auth.uid) ||
+        isStaff()
       );
 
       // Regular users can only list groups; Staff may list chats for room/traffic metrics.
@@ -808,6 +819,16 @@ service cloud.firestore {
             incoming().memberCount >= 0 &&
             incoming().memberCount <= existing().memberCount
           ) ||
+          // Participant rejoins an existing DM after previous membership removal
+          (
+            isDmParticipant(existing(), request.auth.uid) &&
+            !isUserBanned(request.auth.uid) &&
+            !exists(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount']) &&
+            incoming().memberCount == existing().memberCount + 1 &&
+            incoming().memberCount <= 2
+          ) ||
           // Member sends a message and updates latest message preview for notifications
           (
             isChatMember(chatId) &&
@@ -823,9 +844,11 @@ service cloud.firestore {
 
       match /members/{memberId} {
         allow get: if isSignedIn() && isValidId(chatId) && isValidId(memberId) && (
+          memberId == request.auth.uid ||
           isChatMember(chatId) ||
           isStaff() ||
-          get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'group'
+          (exists(/databases/$(database)/documents/chats/$(chatId)) &&
+           get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'group')
         );
 
         allow list: if isSignedIn() && (isChatMember(chatId) || isStaff());
@@ -857,7 +880,7 @@ service cloud.firestore {
               get(/databases/$(database)/documents/chats/$(chatId)).data.createdBy == request.auth.uid &&
               exists(/databases/$(database)/documents/chats/$(chatId)/joinRequests/$(memberId))
             ) ||
-            // Starting a DM (creator adds both self and target)
+            // Starting a new DM (creator adds both self and target)
             (
               (
                 memberId == request.auth.uid ||
@@ -868,6 +891,19 @@ service cloud.firestore {
               ) &&
               getAfter(/databases/$(database)/documents/chats/$(chatId)).data.type == 'dm' &&
               getAfter(/databases/$(database)/documents/chats/$(chatId)).data.createdBy == request.auth.uid
+            ) ||
+            // Rejoining or repairing an existing DM conversation
+            (
+              exists(/databases/$(database)/documents/chats/$(chatId)) &&
+              isDmParticipant(get(/databases/$(database)/documents/chats/$(chatId)).data, request.auth.uid) &&
+              isDmParticipant(get(/databases/$(database)/documents/chats/$(chatId)).data, memberId) &&
+              (
+                memberId == request.auth.uid ||
+                (
+                  !exists(/databases/$(database)/documents/profiles/$(memberId)/blocks/$(request.auth.uid)) &&
+                  !exists(/databases/$(database)/documents/profiles/$(request.auth.uid)/blocks/$(memberId))
+                )
+              )
             )
           );
 
@@ -1018,19 +1054,45 @@ service cloud.firestore {
           isValidId(chatId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
+          incoming().senderId == request.auth.uid &&
           incoming().createdAt == request.time &&
+          (!('seenAt' in incoming()) || incoming().seenAt == null) &&
+          (!('expiresAt' in incoming()) || incoming().expiresAt == null) &&
           isChatMember(chatId) &&
           !isUserBanned(request.auth.uid) &&
           getAfter(/databases/$(database)/documents/rateLimits/$(request.auth.uid)).data.lastMessageId == messageId;
 
-        allow update: if false;
+        allow update: if isSignedIn() &&
+          isValidId(chatId) &&
+          isValidId(messageId) &&
+          isChatMember(chatId) &&
+          !isUserBanned(request.auth.uid) &&
+          existing().senderId != request.auth.uid &&
+          (!('seenAt' in existing()) || existing().seenAt == null) &&
+          isValidMessage(incoming()) &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['seenAt', 'expiresAt']) &&
+          incoming().seenAt == request.time &&
+          incoming().expiresAt is timestamp &&
+          incoming().expiresAt >= request.time + duration.value(23, 'h') &&
+          incoming().expiresAt <= request.time + duration.value(25, 'h');
 
         allow delete: if isSignedIn() &&
           isValidId(chatId) &&
           isValidId(messageId) &&
           (
             (isChatMember(chatId) && existing().senderId == request.auth.uid) ||
-            (canModRooms() && get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'group')
+            (canModRooms() && get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'group') ||
+            (
+              isChatMember(chatId) &&
+              !isUserBanned(request.auth.uid) &&
+              'seenAt' in existing() &&
+              existing().seenAt != null &&
+              'expiresAt' in existing() &&
+              existing().expiresAt != null &&
+              request.time >= existing().expiresAt
+            )
           );
 
         match /views/{viewerId} {

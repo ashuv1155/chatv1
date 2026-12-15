@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { formatErrorMessage } from '../lib/firebase';
 
 interface BlockConfirmModalProps {
   isOpen: boolean;
@@ -35,7 +36,7 @@ export const BlockConfirmModal: React.FC<BlockConfirmModalProps> = ({
       await onConfirm();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to block user.');
+      setError(formatErrorMessage(err, 'Failed to block user.'));
     } finally {
       setSubmitting(false);
     }
@@ -72,7 +73,7 @@ export const BlockConfirmModal: React.FC<BlockConfirmModalProps> = ({
         </p>
 
         {error && (
-          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400 break-words [overflow-wrap:anywhere]">
             {error}
           </p>
         )}

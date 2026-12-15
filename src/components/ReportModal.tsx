@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { formatErrorMessage } from '../lib/firebase';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -50,7 +51,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       setDetails('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to submit report.');
+      setError(formatErrorMessage(err, 'Failed to submit report.'));
     } finally {
       setSubmitting(false);
     }
@@ -125,7 +126,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           </div>
 
           {error && (
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400 break-words [overflow-wrap:anywhere]">
               {error}
             </p>
           )}

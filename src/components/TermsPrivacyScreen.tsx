@@ -51,16 +51,16 @@ export const TermsPrivacyScreen: React.FC<TermsPrivacyScreenProps> = ({ onBack }
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">3. Message Retention (24-Hour Auto-Delete)</h2>
+          <h2 className="text-lg font-semibold">3. Message Retention (24 Hours After Seen)</h2>
           <p className="text-sm sm:text-base text-slate-600 dark:text-neutral-300 leading-relaxed">
-            Messages cannot be edited after sending (though senders may delete their own messages). To keep conversations ephemeral, messages and attachments automatically expire after 24 hours. View-once photos permanently lock for each recipient immediately after they open them once.
+            Messages cannot be edited after sending (though senders may delete their own messages). Unseen messages are preserved until they are opened and seen by a recipient, after which messages and attachments automatically expire 24 hours later. View-once photos permanently lock for each recipient immediately after they open them once.
           </p>
         </section>
 
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">4. Media, Files & Private Groups</h2>
           <p className="text-sm sm:text-base text-slate-600 dark:text-neutral-300 leading-relaxed">
-            Members may share photos, view-once photos, and files up to 5 MB per attachment and up to 5 messages per 10 seconds. Private groups require approval from the group creator before new members can enter or read messages.
+            Members may share photos, view-once photos, and files up to 10 MB per attachment and up to 10 messages per 10 seconds. Private groups require approval from the group creator before new members can enter or read messages.
           </p>
         </section>
 

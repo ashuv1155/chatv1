@@ -117,6 +117,7 @@ export interface ChatMessage {
   replyTo?: ReplyMeta | null;
   forwarded?: boolean;
   createdAt: string;
+  seenAt?: string | null;
   expiresAt?: string | null;
   pending?: boolean;
 }

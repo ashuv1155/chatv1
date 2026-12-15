@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  ArrowRight,
   Bell,
+  Check,
   CheckCheck,
   Clock,
+  Hash,
+  Image as ImageIcon,
   Lock,
   MessageSquare,
   Plus,
+  Settings,
   ShieldCheck,
+  Star,
   UserCircle2,
   X,
 } from 'lucide-react';
@@ -97,6 +103,20 @@ function readStoredThemePreference(): ThemePreference {
     // ignore storage errors
   }
   return 'system';
+}
+
+function formatHomeTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = Date.now() - d.getTime();
+  if (diffMs < 60_000) return 'now';
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m`;
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
 interface GroupMetaPatch {
@@ -1354,23 +1374,29 @@ export default function App() {
                 onToast={(msg) => setToast(msg)}
               />
             ) : (
-              <div className="h-full overflow-y-auto chat-scroll flex items-center justify-center p-8">
-                <div className="w-full max-w-2xl space-y-8">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-white/[0.08]">
-                    <div className="flex items-center gap-4">
+              <div className="h-full overflow-y-auto chat-scroll bg-slate-50/70 dark:bg-black">
+                <div className="w-full max-w-4xl mx-auto px-6 lg:px-10 py-8 lg:py-10 space-y-6">
+                  {/* Profile Welcome & Primary Actions */}
+                  <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 pb-6 border-b border-slate-200 dark:border-white/[0.08]">
+                    <div className="flex items-center gap-4 min-w-0">
                       <Avatar
                         username={profile.username}
                         color={profile.color}
                         avatarUrl={profile.avatarUrl}
                         size="lg"
                       />
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-xs font-medium text-slate-500 dark:text-neutral-400">
-                          Welcome to Buddy Chat
+                          Signed in anonymously as
                         </p>
-                        <h1 className="text-2xl font-bold tracking-tight">
+                        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight truncate">
                           {profile.username}
                         </h1>
+                        <p className="text-xs text-slate-500 dark:text-neutral-400 truncate mt-0.5">
+                          {profile.bio
+                            ? profile.bio
+                            : 'Select a conversation on the left or start a room below.'}
+                        </p>
                       </div>
                     </div>
 
@@ -1379,7 +1405,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setScreen('admin')}
-                          className="min-h-[44px] px-4 py-2 rounded-full border border-[#2B84F6]/35 bg-[#2B84F6]/10 hover:bg-[#2B84F6]/15 text-[#2B84F6] text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                          className="min-h-[40px] px-3.5 py-2 rounded-full border border-[#2B84F6]/35 bg-[#2B84F6]/10 hover:bg-[#2B84F6]/15 text-[#2B84F6] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           <ShieldCheck className="w-4 h-4" />
                           <span>Admin Console</span>
@@ -1388,106 +1414,291 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => openProfilePage(profile.id)}
-                        className="min-h-[44px] px-4 py-2 rounded-full border border-slate-200 dark:border-white/[0.1] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                        className="min-h-[40px] px-3.5 py-2 rounded-full border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#141414] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         <UserCircle2 className="w-4 h-4" />
-                        <span>Your profile</span>
+                        <span>Profile</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScreen('settings')}
+                        className="min-h-[40px] px-3.5 py-2 rounded-full border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#141414] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <Settings className="w-4 h-4" />
+                        <span>Settings</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setCreateGroupOpen(true)}
                         disabled={profile.banned}
-                        className="min-h-[44px] px-4 py-2 rounded-full bg-[#2B84F6] hover:bg-[#1D74E8] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                        className="min-h-[40px] px-4 py-2 rounded-full bg-[#2B84F6] hover:bg-[#1D74E8] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         <Plus className="w-4 h-4" />
                         <span>Create group</span>
                       </button>
                     </div>
-                  </div>
+                  </section>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="p-4 rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] space-y-1.5">
-                      <Clock className="w-5 h-5 text-[#2B84F6]" />
-                      <h2 className="text-sm font-semibold">24-hour messages</h2>
-                      <p className="text-xs text-slate-500 dark:text-neutral-400 leading-relaxed">
-                        Messages and attachments automatically clear after 24 hours.
-                      </p>
-                    </div>
+                  {/* Compact Metrics Strip */}
+                  {(() => {
+                    const activeChatsList = chats.filter((c) => !c.archived);
+                    const totalUnread = activeChatsList.reduce(
+                      (sum, c) =>
+                        sum + (unreadCounts[c.id] ?? (unreadChatIds.has(c.id) ? 1 : 0)),
+                      0,
+                    );
+                    const groupTotal = activeChatsList.filter((c) => c.type === 'group').length;
 
-                    <div className="p-4 rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] space-y-1.5">
-                      <Lock className="w-5 h-5 text-amber-500" />
-                      <h2 className="text-sm font-semibold">Private & public rooms</h2>
-                      <p className="text-xs text-slate-500 dark:text-neutral-400 leading-relaxed">
-                        Create open rooms or private rooms with admin join approvals.
-                      </p>
-                    </div>
+                    return (
+                      <section className="rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-white/[0.08]">
+                        <div className="px-4 py-3.5">
+                          <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400">
+                            Active chats
+                          </p>
+                          <p className="text-xl font-bold tracking-tight tabular-nums mt-0.5">
+                            {activeChatsList.length}
+                          </p>
+                        </div>
+                        <div className="px-4 py-3.5">
+                          <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400">
+                            Unread messages
+                          </p>
+                          <p
+                            className={`text-xl font-bold tracking-tight tabular-nums mt-0.5 ${
+                              totalUnread > 0 ? 'text-[#2B84F6]' : ''
+                            }`}
+                          >
+                            {totalUnread}
+                          </p>
+                        </div>
+                        <div className="px-4 py-3.5">
+                          <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400">
+                            Groups joined
+                          </p>
+                          <p className="text-xl font-bold tracking-tight tabular-nums mt-0.5">
+                            {groupTotal}
+                          </p>
+                        </div>
+                        <div className="px-4 py-3.5">
+                          <p className="text-[11px] font-medium text-slate-500 dark:text-neutral-400">
+                            Retention window
+                          </p>
+                          <p className="text-sm font-semibold text-slate-800 dark:text-neutral-200 mt-1.5">
+                            24h after seen
+                          </p>
+                        </div>
+                      </section>
+                    );
+                  })()}
 
-                    <div className="p-4 rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] space-y-1.5">
-                      <ShieldCheck className="w-5 h-5 text-emerald-500" />
-                      <h2 className="text-sm font-semibold">View-once & 5 MB files</h2>
-                      <p className="text-xs text-slate-500 dark:text-neutral-400 leading-relaxed">
-                        Share photos, single-view images, or files up to 5 MB in any chat.
-                      </p>
-                    </div>
-                  </div>
-
-                  {chats.filter((c) => !c.archived).length > 0 ? (
-                    <div className="space-y-3">
-                      <p className="text-xs font-semibold text-slate-500 dark:text-neutral-400">
-                        Jump back into a recent chat
-                      </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {chats
-                          .filter((c) => !c.archived)
-                          .slice(0, 4)
-                          .map((c) => {
-                          const hasUnread = unreadChatIds.has(c.id);
-                          const unreadCount = unreadCounts[c.id] ?? (hasUnread ? 1 : 0);
-                          const title =
-                            c.type === 'dm'
-                              ? getDisplayName(
-                                  c.partner?.id,
-                                  c.partner?.username ?? 'Direct chat',
-                                  nicknames,
-                                )
-                              : c.name ?? 'Group';
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setActiveChatId(c.id)}
-                              className="p-3.5 rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] hover:border-[#2B84F6]/45 flex items-center gap-3 text-left transition-colors"
-                            >
-                              <MessageSquare className="w-4 h-4 text-[#2B84F6] shrink-0" />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <p className="text-sm font-semibold truncate">{title}</p>
-                                  {hasUnread && (
-                                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#2B84F6] text-white text-[11px] font-bold leading-none flex items-center justify-center tabular-nums shrink-0">
-                                      {unreadCount > 99 ? '99+' : unreadCount}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-xs text-slate-500 dark:text-neutral-400 truncate">
-                                  {c.lastMessagePreview
-                                    ? c.lastMessagePreview
-                                    : c.type === 'dm'
-                                      ? 'Direct chat'
-                                      : c.visibility === 'private'
-                                        ? 'Private group'
-                                        : 'Public group'}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })}
+                  {/* Main Workspace Two-Column Grid */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    {/* Recent Conversations */}
+                    <section className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold">Recent conversations</h2>
+                        <span className="text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
+                          {chats.filter((c) => !c.archived).length} total
+                        </span>
                       </div>
+
+                      {chats.filter((c) => !c.archived).length > 0 ? (
+                        <ul className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                          {chats
+                            .filter((c) => !c.archived)
+                            .slice(0, 6)
+                            .map((c) => {
+                              const hasUnread = unreadChatIds.has(c.id);
+                              const unreadCount = unreadCounts[c.id] ?? (hasUnread ? 1 : 0);
+                              const isDm = c.type === 'dm';
+                              const isPrivate = c.visibility === 'private';
+                              const title = isDm
+                                ? getDisplayName(
+                                    c.partner?.id,
+                                    c.partner?.username ?? 'Direct chat',
+                                    nicknames,
+                                  )
+                                : c.name ?? 'Group';
+                              const sentByMe = c.lastSenderId === profile.id;
+                              const delivery = chatDeliveryStatus[c.id];
+                              const previewText = c.lastMessagePreview
+                                ? !isDm && !sentByMe && c.lastSenderUsername
+                                  ? `${getDisplayName(c.lastSenderId, c.lastSenderUsername, nicknames)}: ${c.lastMessagePreview}`
+                                  : c.lastMessagePreview
+                                : isDm
+                                  ? 'Direct chat · 24h after seen'
+                                  : isPrivate
+                                    ? 'Private group · 24h after seen'
+                                    : 'Public group · 24h after seen';
+
+                              return (
+                                <li key={c.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveChatId(c.id)}
+                                    className="w-full px-5 py-3.5 flex items-center gap-3.5 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03] transition-colors"
+                                  >
+                                    {isDm ? (
+                                      <Avatar
+                                        username={c.partner?.username ?? 'Direct'}
+                                        color={c.partner?.color ?? '#2B84F6'}
+                                        avatarUrl={c.partner?.avatarUrl}
+                                        size="md"
+                                      />
+                                    ) : (
+                                      <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-neutral-200 flex items-center justify-center shrink-0 relative">
+                                        <Hash className="w-4 h-4" />
+                                        {isPrivate && (
+                                          <span className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.15] flex items-center justify-center">
+                                            <Lock className="w-2.5 h-2.5 text-amber-500" />
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <p className="text-sm font-semibold truncate">{title}</p>
+                                        <span className="text-[11px] text-slate-400 dark:text-neutral-500 tabular-nums shrink-0">
+                                          {formatHomeTime(c.lastMessageAt)}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                                        <p
+                                          className={`text-xs truncate flex items-center gap-1 ${
+                                            hasUnread
+                                              ? 'font-medium text-slate-800 dark:text-neutral-200'
+                                              : 'text-slate-500 dark:text-neutral-400'
+                                          }`}
+                                        >
+                                          {sentByMe && delivery === 'seen' && (
+                                            <CheckCheck className="w-3.5 h-3.5 text-[#2B84F6] shrink-0" />
+                                          )}
+                                          {sentByMe && delivery === 'delivered' && (
+                                            <CheckCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                          )}
+                                          {sentByMe && (!delivery || delivery === 'sent') && (
+                                            <Check className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                          )}
+                                          <span className="truncate">{previewText}</span>
+                                        </p>
+
+                                        {hasUnread ? (
+                                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#2B84F6] text-white text-[11px] font-bold leading-none flex items-center justify-center tabular-nums shrink-0">
+                                            {unreadCount > 99 ? '99+' : unreadCount}
+                                          </span>
+                                        ) : (
+                                          <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-neutral-600 shrink-0" />
+                                        )}
+                                      </div>
+                                    </div>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                        </ul>
+                      ) : (
+                        <div className="px-5 py-10 text-center space-y-2">
+                          <MessageSquare className="w-7 h-7 text-slate-300 dark:text-neutral-600 mx-auto" />
+                          <p className="text-sm font-medium text-slate-700 dark:text-neutral-200">
+                            No conversations yet
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-neutral-400 max-w-xs mx-auto leading-relaxed">
+                            Use the New Chat button or Browse tab in the sidebar to message an anonymous user or join a room.
+                          </p>
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Right Rail: Favorite Buddies + Ephemeral Policy */}
+                    <div className="lg:col-span-5 space-y-5">
+                      <section className="rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Star className="w-4 h-4 text-amber-500 fill-current" />
+                            <h2 className="text-sm font-semibold">Favorite buddies</h2>
+                          </div>
+                          <span className="text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
+                            {favorites.length}
+                          </span>
+                        </div>
+
+                        {favorites.length > 0 ? (
+                          <ul className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                            {favorites.slice(0, 4).map((fav) => {
+                              const label = getDisplayName(fav.targetUserId, fav.username, nicknames);
+                              return (
+                                <li
+                                  key={fav.targetUserId}
+                                  className="px-5 py-3 flex items-center justify-between gap-3"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => openProfilePage(fav.targetUserId)}
+                                    className="flex items-center gap-3 min-w-0 text-left hover:opacity-85 transition-opacity"
+                                  >
+                                    <Avatar username={fav.username} color={fav.color} size="sm" />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold truncate">{label}</p>
+                                      {label !== fav.username && (
+                                        <p className="text-[11px] text-slate-400 dark:text-neutral-500 truncate">
+                                          @{fav.username}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={profile.banned}
+                                    onClick={() => void handleStartDm(fav.targetUserId)}
+                                    className="min-h-[32px] px-3 py-1 rounded-full bg-slate-100 dark:bg-white/[0.08] hover:bg-[#2B84F6] hover:text-white disabled:opacity-50 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                                  >
+                                    Message
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
+                          <div className="px-5 py-5">
+                            <p className="text-xs text-slate-500 dark:text-neutral-400 leading-relaxed">
+                              Star people you talk to often from any chat header or profile to open a direct chat in one click.
+                            </p>
+                          </div>
+                        )}
+                      </section>
+
+                      <section className="rounded-2xl bg-white dark:bg-[#141414] border border-slate-200 dark:border-white/[0.08] divide-y divide-slate-100 dark:divide-white/[0.06]">
+                        <div className="px-5 py-3.5 flex items-start gap-3">
+                          <Clock className="w-4 h-4 text-[#2B84F6] shrink-0 mt-0.5" />
+                          <div>
+                            <h3 className="text-xs font-semibold">Kept until seen, 24h after</h3>
+                            <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5 leading-relaxed">
+                              Unseen messages stay safe until read, then auto-delete 24 hours after being seen.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="px-5 py-3.5 flex items-start gap-3">
+                          <Lock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <div>
+                            <h3 className="text-xs font-semibold">Public & private rooms</h3>
+                            <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5 leading-relaxed">
+                              Join open rooms or create private rooms with owner join approvals.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="px-5 py-3.5 flex items-start gap-3">
+                          <ImageIcon className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                          <div>
+                            <h3 className="text-xs font-semibold">View-once & 10 MB drag-and-drop</h3>
+                            <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5 leading-relaxed">
+                              Drop photos, view-once images, or files up to 10 MB straight into any chat.
+                            </p>
+                          </div>
+                        </div>
+                      </section>
                     </div>
-                  ) : (
-                    <p className="text-sm text-slate-500 dark:text-neutral-400">
-                      Use + New Chat on the left to search anonymous users or join groups.
-                    </p>
-                  )}
+                  </div>
                 </div>
               </div>
             )}

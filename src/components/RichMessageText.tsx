@@ -5,10 +5,16 @@ interface RichMessageTextProps {
   isOwn?: boolean;
 }
 
-const URL_REGEX =
-  /(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|co|ai|app|dev|me|in|uk|us|ca|de|fr|jp|au|info|biz|tv|gg|xyz|ly|be|gl|sh|to)(?::\d{1,5})?(?:\/[^\s<>"'`]*)?)/gi;
+const KNOWN_TLDS =
+  'com|org|net|edu|gov|mil|int|io|co|ai|app|dev|me|in|uk|us|ca|de|fr|jp|au|info|biz|tv|gg|xyz|ly|be|gl|sh|to|tech|online|site|store|shop|cloud|club|pro|live|news|world|blog|link|click|space|fun|top|work|zone|wiki|page|so|fm|im|cc|ws|is|it|nl|es|ru|br|cn|kr|eu|ch|se|no|fi|pl|cz|at|dk|nz|za|sg|hk|tw|mx|ar|cl|pe|id|ph|vn|th|my|ae|sa';
+
+const URL_REGEX = new RegExp(
+  `(https?:\\/\\/[^\\s<>"'\`]+|www\\.[^\\s<>"'\`]+|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${KNOWN_TLDS})(?:\\.[a-z]{2,4})?(?::\\d{1,5})?(?:[/?#][^\\s<>"'\`]*)?)`,
+  'gi',
+);
+
 const TRAILING_PUNCT_REGEX = /[.,!?;:'"<>]+$/;
-const MAX_VISIBLE_LINK_CHARS = 60;
+const MAX_VISIBLE_LINK_CHARS = 52;
 
 function splitTrailingPunctuation(rawUrl: string): { urlPart: string; trailing: string } {
   let urlPart = rawUrl;
@@ -20,7 +26,6 @@ function splitTrailingPunctuation(rawUrl: string): { urlPart: string; trailing: 
     urlPart = urlPart.slice(0, -trailing.length);
   }
 
-  // Strip unmatched closing parentheses/brackets (e.g., "(https://example.com)")
   while (urlPart.endsWith(')')) {
     const opens = (urlPart.match(/\(/g) ?? []).length;
     const closes = (urlPart.match(/\)/g) ?? []).length;
@@ -77,9 +82,16 @@ export const RichMessageText: React.FC<RichMessageTextProps> = ({ text, isOwn = 
     const start = match.index;
     const rawMatch = match[0];
 
-    // Skip matches preceded by '@' or word characters (e.g. emails like name@domain.com)
-    if (start > 0 && !/[\s([{"'`]/.test(text[start - 1])) {
-      continue;
+    if (start > 0) {
+      const prevChar = text[start - 1];
+      const hasExplicitScheme = /^(?:https?:\/\/|www\.)/i.test(rawMatch);
+      if (hasExplicitScheme) {
+        if (/[a-z0-9_@/]/i.test(prevChar)) {
+          continue;
+        }
+      } else if (/[a-z0-9_@/.\\-]/i.test(prevChar)) {
+        continue;
+      }
     }
 
     if (start > lastIndex) {
@@ -96,17 +108,18 @@ export const RichMessageText: React.FC<RichMessageTextProps> = ({ text, isOwn = 
           key={`${start}-${urlPart}`}
           href={safeHref}
           target="_blank"
-          rel="noopener noreferrer nofollow"
+          rel="noopener noreferrer"
           title={urlPart}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
           onTouchEnd={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
-          className={`inline cursor-pointer font-medium underline underline-offset-2 decoration-1 break-all [overflow-wrap:anywhere] transition-opacity hover:opacity-80 ${
+          className={`relative z-10 inline pointer-events-auto cursor-pointer font-medium underline underline-offset-2 decoration-1 break-all [overflow-wrap:anywhere] transition-opacity hover:opacity-80 ${
             isOwn
-              ? 'text-white decoration-white/80'
-              : 'text-[#2B84F6] dark:text-[#60A5FA] decoration-[#2B84F6]/65'
+              ? 'text-white decoration-white/85'
+              : 'text-[#2B84F6] dark:text-[#60A5FA] decoration-[#2B84F6]/70'
           }`}
         >
           {displayLabel}
@@ -127,7 +140,7 @@ export const RichMessageText: React.FC<RichMessageTextProps> = ({ text, isOwn = 
   }
 
   return (
-    <p className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-w-full">
+    <p className="w-full min-w-0 max-w-full text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {nodes}
     </p>
   );

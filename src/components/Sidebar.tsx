@@ -33,6 +33,7 @@ import {
   searchGroups,
   searchUsers,
 } from '../lib/api';
+import { formatErrorMessage } from '../lib/firebase';
 import type {
   AppNotification,
   ChatSummary,
@@ -266,14 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }
       } catch (err) {
         if (!cancelled) {
-          let message = err instanceof Error ? err.message : 'Search failed.';
-          try {
-            const parsed = JSON.parse(message) as { error?: string };
-            if (parsed?.error) message = parsed.error;
-          } catch {
-            // keep message
-          }
-          setSearchError(message);
+          setSearchError(formatErrorMessage(err, 'Search failed.'));
         }
       } finally {
         if (!cancelled) setSearching(false);
@@ -300,7 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         setJoinRequestMap((prev) => ({ ...prev, [group.id]: 'pending' }));
         onToast(`Join request sent to ${group.name} admin.`);
       } catch (err) {
-        setSearchError(err instanceof Error ? err.message : 'Could not send join request.');
+        setSearchError(formatErrorMessage(err, 'Could not send join request.'));
       } finally {
         setRequestingId(null);
       }
@@ -313,7 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       await onJoinGroup(group.id);
       setTab('chats');
     } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Could not join group.');
+      setSearchError(formatErrorMessage(err, 'Could not join group.'));
     } finally {
       setJoiningId(null);
     }
@@ -333,7 +327,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       await onStartDm(targetUser.id);
       setTab('chats');
     } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Could not start direct message.');
+      setSearchError(formatErrorMessage(err, 'Could not start direct message.'));
     } finally {
       setStartingDmId(null);
     }
@@ -812,10 +806,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ? `${senderDisplayName}: ${chat.lastMessagePreview}`
                         : chat.lastMessagePreview
                     : isDm
-                      ? 'Direct chat · 24h'
+                      ? 'Direct chat · 24h after seen'
                       : isPrivate
-                        ? 'Private group · 24h'
-                        : 'Public group · 24h';
+                        ? 'Private group · 24h after seen'
+                        : 'Public group · 24h after seen';
 
                   const timeLabel = formatShortTime(chat.lastMessageAt);
                   const isFav =
@@ -1098,7 +1092,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
 
             {searchError && (
-              <p role="alert" className="text-xs text-red-600 dark:text-red-400 px-1">
+              <p
+                role="alert"
+                className="text-xs text-red-600 dark:text-red-400 px-1 break-words [overflow-wrap:anywhere]"
+              >
                 {searchError}
               </p>
             )}
